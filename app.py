@@ -462,7 +462,22 @@ async def login_post(request: Request):
 
 
 @app.get("/logout")
-def logout():
+def logout(request: Request):
+    """End the session - and the Cloudflare Access session too when used.
+
+    Clearing only `mc_auth` is not enough behind Cloudflare Access: the middleware
+    treats a valid Cf-Access JWT as authentication and *supersedes* the app cookie, so
+    the next request would silently re-authenticate the user and logout would appear to
+    do nothing. When the request carries that JWT we hand off to Cloudflare's logout,
+    which clears the edge session and returns the browser to /login.
+    """
+    if request.headers.get(_CF_JWT_HEADER):
+        host = request.headers.get("host", "")
+        if host:
+            return_to = f"https://{host}/login"
+            return RedirectResponse(
+                url=f"https://{host}/cdn-cgi/access/logout?returnTo={return_to}",
+                status_code=302)
     response = RedirectResponse(url="/login", status_code=302)
     response.delete_cookie(_COOKIE_NAME)
     return response

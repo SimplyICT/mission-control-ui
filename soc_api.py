@@ -1056,10 +1056,28 @@ def api_siem_logs(limit: int = 200, severity: str = "", q: str = "", source: str
 
 @router.post("/api/siem/ingest")
 async def api_siem_ingest(request: Request):
+    """Accept log events from agents and external shippers.
+
+    This path is public (see _PUBLIC_PATHS) and had no limits, so one misbehaving sender
+    could saturate the collector - a single Windows host with an unthrottled event-log
+    forwarder pushed ~34 connections/second and made the whole fleet look offline. Now
+    bounded per source, with rejections counted so the next flood is visible.
+    """
     try:
         body = await request.json()
     except Exception:
         return {"status": "error", "message": "invalid JSON"}
+    forwarded = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    client = forwarded or (request.client.host if request.client else "unknown")
+    events = len(body) if isinstance(body, list) else 1
+    if events > siem_ingest.INGEST_MAX_BATCH:
+        siem_ingest.check_ingest_rate(client, events)
+        return JSONResponse({"status": "error",
+                             "message": f"batch of {events} exceeds {siem_ingest.INGEST_MAX_BATCH} events"},
+                            status_code=413)
+    allowed, reason = siem_ingest.check_ingest_rate(client, events)
+    if not allowed:
+        return JSONResponse({"status": "rate_limited", "message": reason}, status_code=429)
     if isinstance(body, list):
         await asyncio.get_running_loop().run_in_executor(
             _scan_executor, siem_ingest.ingest_batch, body)
